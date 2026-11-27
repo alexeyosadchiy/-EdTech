@@ -16,7 +16,7 @@ await add('/style.css', 'style.css', 'text/css; charset=utf-8');
 for (const name of await readdir(resolve(root, 'src'))) {
   if (/^[a-z.]+\.js$/.test(name)) await add(`/src/${name}`, `src/${name}`, 'text/javascript; charset=utf-8');
 }
-for (const name of ['stats.html', 'stats-login.html', 'stats.css', 'stats.js']) {
+for (const name of ['stats.html', 'stats-login.html', 'stats.css', 'stats.js', 'countries.js']) {
   const type = name.endsWith('.html') ? 'text/html' : name.endsWith('.css') ? 'text/css' : 'text/javascript';
   await add(`/${name}`, `server/${name}`, `${type}; charset=utf-8`);
 }
@@ -26,8 +26,5 @@ await mkdir(resolve(out, '.openai/drizzle/meta'), { recursive: true });
 try { await cp(resolve(root, '.openai/hosting.json'), resolve(out, '.openai/hosting.json')); }
 catch (error) { if (error.code !== 'ENOENT') throw error; }
 await writeFile(resolve(out, 'server/index.js'), `const ASSETS = ${JSON.stringify(assets)};\n${worker}`);
-await cp(resolve(root, 'server/migrations/0000_analytics.sql'), resolve(out, '.openai/drizzle/0000_analytics.sql'));
-await writeFile(resolve(out, '.openai/drizzle/meta/_journal.json'), JSON.stringify({ version: '7', dialect: 'sqlite', entries: [
-  { idx: 0, version: '6', when: 1795795200000, tag: '0000_analytics', breakpoints: true },
-] }, null, 2) + '\n');
+await cp(resolve(root, 'server/migrations'), resolve(out, '.openai/drizzle'), { recursive: true });
 console.log(JSON.stringify({ out, publicAssets: Object.keys(assets).length }));

@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { createWorker, clientIP } from '../server/worker.js';
+import { createWorker, clientIP, clientCountry } from '../server/worker.js';
+import { countryLabel } from '../server/countries.js';
 import { createPlayTracker } from '../src/analytics.js';
 
 const ORIGIN = 'https://game.example';
@@ -13,6 +14,7 @@ const DAY = 86_400_000;
 function fixture() {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(new URL('../server/migrations/0000_analytics.sql', import.meta.url), 'utf8'));
+  sqlite.exec(readFileSync(new URL('../server/migrations/0001_country.sql', import.meta.url), 'utf8'));
   const DB = { prepare(sql) {
     const statement = sqlite.prepare(sql);
     const prepared = { bind(...values) { this.values = values; return this; }, values: [],
@@ -126,6 +128,77 @@ test('address handling supports privacy modes and rejects proxy placeholder / in
   assert.equal(clientIP(req('2a06:98c0:3600::103')), null);
   assert.equal(clientIP(req('999.0.0.1')), null);
   assert.equal(clientIP(req('bad-header')), null);
+});
+
+test('country uses edge metadata, distinguishes unknown and Tor, and renders Russian names', () => {
+  const request = new Request(ORIGIN, { headers: { 'cf-ipcountry': 'DE', 'accept-language': 'fr' } });
+  Object.defineProperty(request, 'cf', { value: { country: 'UZ', colo: 'FRA' } });
+  assert.equal(clientCountry(request), 'UZ', 'metadata takes precedence over header and edge location');
+  assert.equal(countryLabel(clientCountry(request)), 'Узбекистан');
+  assert.equal(countryLabel('RU'), 'Россия');
+  for (const value of ['XX', 'ZZ', 'EU', 'United States', '<script>', '']) {
+    assert.equal(clientCountry(new Request(ORIGIN, { headers: { 'cf-ipcountry': value } })), null);
+  }
+  assert.equal(clientCountry(new Request(ORIGIN)), null);
+  assert.equal(clientCountry(new Request(ORIGIN, { headers: { 'cf-ipcountry': ' us ' } })), 'US');
+  assert.equal(clientCountry(new Request(ORIGIN, { headers: { 'cf-ipcountry': 'T1' } })), 'T1');
+  assert.equal(countryLabel('T1'), 'Tor — страна скрыта');
+  assert.equal(countryLabel(null), 'Не определена');
+  assert.equal(countryLabel('XX'), 'Не определена');
+});
+
+test('country migration preserves recorded time and leaves old locations unknown', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(readFileSync(new URL('../server/migrations/0000_analytics.sql', import.meta.url), 'utf8'));
+  db.prepare('INSERT INTO analytics_sessions (id, token_hash, player_id, ip, started_at, last_seen, active_ms) VALUES (?, ?, ?, ?, ?, ?, ?)').run(SESSION, SECRET, PLAYER, '203.0.113.5', 1000, 2000, 1000);
+  db.exec(readFileSync(new URL('../server/migrations/0001_country.sql', import.meta.url), 'utf8'));
+  const row = db.prepare('SELECT * FROM analytics_sessions').get();
+  assert.equal(row.id, SESSION);
+  assert.equal(row.active_ms, 1000);
+  assert.equal(row.country, null);
+  const journal = JSON.parse(readFileSync(new URL('../server/migrations/meta/_journal.json', import.meta.url), 'utf8'));
+  assert.deepEqual(journal.entries[0], { idx: 0, version: '6', when: 1795795200000, tag: '0000_analytics', breakpoints: true });
+  assert.equal(journal.entries[1].tag, '0001_country');
+  db.close();
+});
+
+test('report enriches an old IP with its latest known country without duplicating sessions', async () => {
+  const f = fixture();
+  await f.begin();
+  f.advance(1000);
+  const base = { op: 'start', sessionId: '34567890-1234-4234-8234-123456789abc', token: SECRET,
+    playerId: '45678901-1234-4234-8234-123456789abc', version: 2, country: 'DE' };
+  await f.event(base, { 'cf-ipcountry': 'UZ' });
+  let stats = await (await f.request('/api/stats', { headers: f.ownerHeaders })).json();
+  assert.equal(stats.summary.games, 2);
+  assert.equal(stats.totalRows, 2);
+  assert.ok(stats.rows.every(row => row.country === 'UZ'));
+  assert.equal(f.sqlite.prepare('SELECT country FROM analytics_sessions WHERE id = ?').get(SESSION).country, null, 'report enrichment does not rewrite history');
+  assert.equal(f.sqlite.prepare('SELECT country FROM analytics_sessions WHERE id = ?').get(base.sessionId).country, 'UZ', 'body country is ignored');
+  f.advance(1000);
+  await f.event({ ...base, sessionId: '56789012-1234-4234-8234-123456789abc' }, { 'cf-ipcountry': 'US' });
+  stats = await (await f.request('/api/stats', { headers: f.ownerHeaders })).json();
+  assert.equal(stats.summary.games, 3);
+  assert.equal(stats.totalRows, 2);
+  assert.ok(stats.rows.every(row => row.country === 'US'));
+  await f.event({ ...base, sessionId: '67890123-1234-4234-8234-123456789abc' }, { 'cf-connecting-ip': '198.51.100.8', 'cf-ipcountry': 'XX' });
+  stats = await (await f.request('/api/stats', { headers: f.ownerHeaders })).json();
+  assert.equal(stats.rows.find(row => row.ip === '198.51.100.8').country, null);
+  assert.equal((await f.request('/api/stats')).status, 401);
+  f.sqlite.close();
+});
+
+test('an existing session gains its missing country only from the same recorded IP', async () => {
+  const f = fixture();
+  await f.begin(); f.advance(1000);
+  const beat = { op: 'heartbeat', sessionId: SESSION, token: SECRET, activeMs: 1000, ended: false };
+  await f.event(beat, { 'cf-ipcountry': 'DE', 'cf-connecting-ip': '198.51.100.8' });
+  assert.equal(f.sqlite.prepare('SELECT country FROM analytics_sessions').get().country, null);
+  await f.event(beat, { 'cf-ipcountry': 'UZ' });
+  assert.equal(f.sqlite.prepare('SELECT country FROM analytics_sessions').get().country, 'UZ');
+  await f.event(beat, { 'cf-ipcountry': 'US' });
+  assert.equal(f.sqlite.prepare('SELECT country FROM analytics_sessions').get().country, 'UZ', 'a recorded session keeps its observed country');
+  f.sqlite.close();
 });
 
 test('browser tracker counts active play only and sends final time once per match', async () => {

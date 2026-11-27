@@ -29,6 +29,7 @@ th { background: #2d2730; color: #d8af86; font-weight: 600; }
 td { font-variant-numeric: tabular-nums; }
 td:nth-child(1), td:nth-child(2) { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 td:nth-child(n+3) { white-space: nowrap; }
+td:nth-child(3) { min-width: 130px; white-space: normal; }
 tbody tr:hover { background: #211d26; }
 .pagination { display: flex; align-items: center; gap: 16px; justify-content: flex-end; margin-top: 16px; }
 footer { border-top: 1px solid #55464d; margin-top: 40px; padding-top: 20px; max-width: 1000px; }

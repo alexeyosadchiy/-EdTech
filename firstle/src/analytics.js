@@ -110,7 +110,7 @@ export function initAnalytics({ onChange, debug = false }) {
       if (!value?.enabled || value.protocol !== PROTOCOL) return;
       config = value;
       const address = value.ipMode === 'none' ? '' : value.ipMode === 'network' ? ' einen gekürzten Netzbereich,' : ' die vollständige IP-Adresse,';
-      description.textContent = `Dieses Spiel erfasst automatisch${address} eine zufällige Browser-Nummer, Spielstarts und aktive Spielzeit. Nur der Spielbetreiber kann die Statistik sehen. Aufbewahrung: 30 Tage. Pausen und Zeit in einem ausgeblendeten Tab zählen nicht als Spielzeit.`;
+      description.textContent = `Dieses Spiel erfasst automatisch${address} das ungefähre Land der Verbindung, eine zufällige Browser-Nummer, Spielstarts und aktive Spielzeit. Nur der Spielbetreiber kann die Statistik sehen. Aufbewahrung: 30 Tage. Pausen und Zeit in einem ausgeblendeten Tab zählen nicht als Spielzeit.`;
       link.hidden = currentPhase === 'playing';
       ensureTracker();
       setInterval(() => tracker?.flush(), 15000);

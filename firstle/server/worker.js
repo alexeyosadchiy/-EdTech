@@ -40,6 +40,16 @@ async function digest(token) {
   return [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
+export function clientCountry(request) {
+  // Prefer Cloudflare's request metadata over any forwarded header. The body,
+  // browser language and the edge data-center location are not geo evidence.
+  const raw = request.cf?.country ?? request.headers.get('cf-ipcountry');
+  if (typeof raw !== 'string') return null;
+  const code = raw.trim().toUpperCase();
+  if (code === 'T1') return code; // Cloudflare's Tor marker, not a country.
+  return /^[A-Z]{2}$/.test(code) && !['XX', 'ZZ', 'EU', 'UN'].includes(code) ? code : null;
+}
+
 async function owner(request, env) {
   const id = request.headers.get('oai-authenticated-user-id');
   const email = request.headers.get('oai-authenticated-user-email');
@@ -100,9 +110,10 @@ export function createWorker(assets = {}, clock = Date.now) {
           const previous = await env.DB.prepare('SELECT token_hash FROM analytics_sessions WHERE id = ?').bind(data.sessionId).first();
           if (previous) return previous.token_hash === tokenHash ? reply({ ok: true }) : reply({ error: 'Session conflict' }, 409);
           const ip = clientIP(request, mode);
+          const country = clientCountry(request);
           const limit = await env.DB.prepare('SELECT COUNT(*) AS n FROM analytics_sessions WHERE started_at > ? AND (player_id = ? OR (? IS NOT NULL AND ip = ?))').bind(now - 60_000, data.playerId, ip, ip).first();
           if (limit.n >= 30) return reply({ error: 'Too many starts' }, 429);
-          await env.DB.prepare('INSERT OR IGNORE INTO analytics_sessions (id, token_hash, player_id, ip, started_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)').bind(data.sessionId, tokenHash, data.playerId, ip, now, now).run();
+          await env.DB.prepare('INSERT OR IGNORE INTO analytics_sessions (id, token_hash, player_id, ip, country, started_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(data.sessionId, tokenHash, data.playerId, ip, country, now, now).run();
           return reply({ ok: true });
         }
         if (data.op === 'discard') {
@@ -114,11 +125,14 @@ export function createWorker(assets = {}, clock = Date.now) {
         if (data.op !== 'heartbeat' || !Number.isSafeInteger(data.activeMs) || data.activeMs < 0 || data.activeMs > 10_800_000 || typeof data.ended !== 'boolean') {
           return reply({ error: 'Invalid event' }, 400);
         }
-        const session = await env.DB.prepare('SELECT token_hash, started_at FROM analytics_sessions WHERE id = ?').bind(data.sessionId).first();
+        const session = await env.DB.prepare('SELECT token_hash, started_at, ip FROM analytics_sessions WHERE id = ?').bind(data.sessionId).first();
         if (!session || session.token_hash !== tokenHash || now - session.started_at > DAY) return reply({ error: 'Session expired or invalid' }, 403);
         // Absolute cumulative time makes retry, beacon/fetch races and out-of-order
         // deliveries idempotent. It can never exceed server-observed wall time.
-        await env.DB.prepare('UPDATE analytics_sessions SET active_ms = MAX(active_ms, MIN(?, MAX(0, ? - started_at))), last_seen = MAX(last_seen, ?), ended = MAX(ended, ?) WHERE id = ? AND token_hash = ?').bind(data.activeMs, now, now, data.ended ? 1 : 0, data.sessionId, tokenHash).run();
+        // A session already open during deployment may gain its missing country,
+        // but never attach a new connection's country to a different stored IP.
+        const country = session.ip && session.ip === clientIP(request, mode) ? clientCountry(request) : null;
+        await env.DB.prepare('UPDATE analytics_sessions SET active_ms = MAX(active_ms, MIN(?, MAX(0, ? - started_at))), last_seen = MAX(last_seen, ?), ended = MAX(ended, ?), country = COALESCE(country, ?) WHERE id = ? AND token_hash = ?').bind(data.activeMs, now, now, data.ended ? 1 : 0, country, data.sessionId, tokenHash).run();
         return reply({ ok: true });
       }
       if (path === '/api/stats' || path === '/stats' || path === '/stats/') {
@@ -139,7 +153,21 @@ export function createWorker(assets = {}, clock = Date.now) {
         const results = await env.DB.batch([
           env.DB.prepare('SELECT COUNT(*) AS games, COUNT(DISTINCT player_id) AS players, COALESCE(SUM(active_ms), 0) AS active_ms FROM analytics_sessions WHERE started_at >= ?').bind(from),
           env.DB.prepare('SELECT COUNT(*) AS n FROM (SELECT player_id, ip FROM analytics_sessions WHERE started_at >= ? GROUP BY player_id, ip)').bind(from),
-          env.DB.prepare('SELECT player_id, ip, COUNT(*) AS games, SUM(active_ms) AS active_ms, MIN(started_at) AS first_seen, MAX(last_seen) AS last_seen FROM analytics_sessions WHERE started_at >= ? GROUP BY player_id, ip ORDER BY last_seen DESC, player_id, ip LIMIT 100 OFFSET ?').bind(from, offset),
+          env.DB.prepare(`SELECT grouped.*,
+            CASE WHEN grouped.ip IS NOT NULL THEN
+              (SELECT country FROM analytics_sessions known
+               WHERE known.ip = grouped.ip AND known.country IS NOT NULL
+               ORDER BY known.started_at DESC, known.id DESC LIMIT 1)
+            ELSE
+              (SELECT country FROM analytics_sessions known
+               WHERE known.player_id = grouped.player_id AND known.ip IS NULL AND known.country IS NOT NULL
+               ORDER BY known.started_at DESC, known.id DESC LIMIT 1)
+            END AS country
+            FROM (SELECT player_id, ip, COUNT(*) AS games, SUM(active_ms) AS active_ms,
+              MIN(started_at) AS first_seen, MAX(last_seen) AS last_seen
+              FROM analytics_sessions WHERE started_at >= ? GROUP BY player_id, ip
+              ORDER BY last_seen DESC, player_id, ip LIMIT 100 OFFSET ?) grouped
+            ORDER BY last_seen DESC, player_id, ip`).bind(from, offset),
         ]);
         return reply({ days, offset, pageSize: 100, totalRows: results[1].results[0].n, summary: results[0].results[0], rows: results[2].results, generatedAt: now, retentionDays: 30 });
       }

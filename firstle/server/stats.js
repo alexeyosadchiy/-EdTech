@@ -1,3 +1,5 @@
+import { countryLabel } from './countries.js';
+
 const $ = id => document.getElementById(id);
 const number = new Intl.NumberFormat('ru-RU');
 const dates = new Intl.DateTimeFormat('ru-RU', { timeZone: 'Asia/Tashkent', dateStyle: 'short', timeStyle: 'short' });
@@ -27,7 +29,7 @@ async function refresh() {
     $('rows').replaceChildren();
     for (const row of data.rows) {
       const tr = document.createElement('tr');
-      const values = [row.player_id, row.ip || 'IP недоступен', number.format(row.games), duration(row.active_ms), dates.format(row.first_seen), dates.format(row.last_seen)];
+      const values = [row.player_id, row.ip || 'IP недоступен', countryLabel(row.country), number.format(row.games), duration(row.active_ms), dates.format(row.first_seen), dates.format(row.last_seen)];
       for (const value of values) { const td = document.createElement('td'); td.textContent = value; tr.append(td); }
       $('rows').append(tr);
     }
