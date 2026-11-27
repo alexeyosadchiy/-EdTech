@@ -146,3 +146,23 @@ canvas {
   white-space: nowrap;
   border: 0;
 }
+
+#privacy-button {
+  position: fixed; top: max(8px, env(safe-area-inset-top));
+  right: max(8px, env(safe-area-inset-right)); z-index: 3;
+  min-height: 44px; padding: 8px 14px; color: #fff0cb; background: #2d2730;
+  border: 1px solid #a58a74; font: 14px monospace; cursor: pointer;
+}
+#privacy-panel {
+  position: fixed; inset: 0; z-index: 5; display: grid; place-items: center;
+  background: #131219ee; overflow: auto; padding: 16px;
+  touch-action: pan-y; user-select: text; -webkit-user-select: text;
+}
+.privacy-card { width: min(100%, 620px); padding: 24px; border: 2px solid #a58a74; background: #211d26; }
+.privacy-card h1 { margin: 0 0 14px; font-size: 24px; color: #ffd18a; }
+.privacy-card p { margin: 0 0 20px; font: 16px/1.55 system-ui, sans-serif; }
+.privacy-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.privacy-actions button { flex: 1 1 210px; min-height: 48px; padding: 12px; font: 16px system-ui, sans-serif; border: 2px solid #a58a74; background: #2d2730; color: #fff0cb; cursor: pointer; touch-action: manipulation; }
+.privacy-actions button:focus-visible { outline: 3px solid #ffd18a; outline-offset: 3px; }
+#privacy-panel[hidden], #privacy-button[hidden] { display: none; }
+@media (max-height: 420px) { .privacy-card { padding: 16px; } .privacy-card p { margin-bottom: 12px; } }

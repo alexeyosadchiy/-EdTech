@@ -6,6 +6,7 @@ import { bindInput } from './input.js';
 import { createRenderer, drawRotateScreen } from './render.js';
 import { drawText, textWidth } from './sprites.js';
 import { TEXT } from './strings.de.js';
+import { initAnalytics } from './analytics.js';
 
 const viewport = document.querySelector('#viewport');
 const cabinet = document.querySelector('#cabinet');
@@ -29,6 +30,7 @@ let accumulated = 0;
 let frameRequest = null;
 let interfaceState = '';
 let savedBest = game.best;
+const analytics = initAnalytics({ debug, onChange: () => { paint(); resetClock(); } });
 
 document.title = `${TEXT.title} — ${TEXT.subtitle}`;
 canvas.setAttribute('aria-label', TEXT.screenLabel);
@@ -56,6 +58,7 @@ buttons.forEach((button, index) => {
 drawRotateScreen(rotate.querySelector('canvas'));
 
 function paint() {
+  analytics.sync(game.phase, isActive());
   sound.setSuspended(!isActive() || game.phase === 'paused');
   for (const event of drainEvents(game)) sound.play(event.type);
   syncInterface();
@@ -97,6 +100,7 @@ function syncInterface() {
 
 function restart() {
   if (game.phase === 'playing' || !isActive()) return;
+  if (['title', 'win', 'gameover'].includes(game.phase)) analytics.start();
   sound.unlock();
   if (!advanceGame(game)) return;
   syncPosition();
@@ -134,7 +138,7 @@ function syncPosition() {
   });
 }
 
-function isActive() { return !document.hidden && !orientation.matches; }
+function isActive() { return !document.hidden && !orientation.matches && !analytics.blocked; }
 
 function tick(timestamp) {
   frameRequest = null;
@@ -151,6 +155,7 @@ function tick(timestamp) {
 }
 
 function resetClock() {
+  analytics.sync(game.phase, isActive());
   sound.setSuspended(!isActive() || game.phase === 'paused');
   previousTime = null;
   accumulated = 0;
@@ -194,8 +199,10 @@ window.visualViewport?.addEventListener('resize', resize);
 orientation.addEventListener('change', resize);
 touch.addEventListener('change', paint);
 reducedMotion.addEventListener('change', paint);
-document.addEventListener('visibilitychange', resetClock);
+document.addEventListener('visibilitychange', () => { resetClock(); analytics.flush(true); });
 window.addEventListener('pagehide', () => {
+  analytics.sync(game.phase, false);
+  analytics.flush(true);
   sound.setSuspended(true);
   if (frameRequest !== null) cancelAnimationFrame(frameRequest);
   frameRequest = null;

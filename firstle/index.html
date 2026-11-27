@@ -6,8 +6,8 @@
     <meta name="theme-color" content="#131219">
     <title></title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23131219' d='M0 0h16v16H0z'/%3E%3Cpath fill='%23ffd18a' d='M4 3h9v2H7v2h5v2H7v4H4z'/%3E%3C/svg%3E">
-    <link rel="stylesheet" href="./style.css?v=4">
-    <script type="module" src="./src/main.js?v=4"></script>
+    <link rel="stylesheet" href="./style.css?v=5">
+    <script type="module" src="./src/main.js?v=5"></script>
   </head>
   <body>
     <main id="viewport">
@@ -32,5 +32,16 @@
       <p id="instructions" class="sr-only"></p>
       <output id="position-status" class="sr-only" aria-live="polite"></output>
     </main>
+    <button id="privacy-button" type="button" hidden>Datenschutz</button>
+    <section id="privacy-panel" role="dialog" aria-modal="true" aria-labelledby="privacy-title" aria-describedby="privacy-description" hidden>
+      <div class="privacy-card">
+        <h1 id="privacy-title">Spielstatistik</h1>
+        <p id="privacy-description"></p>
+        <div class="privacy-actions">
+          <button id="privacy-reject" type="button">Ohne Statistik spielen</button>
+          <button id="privacy-accept" type="button">Statistik erlauben</button>
+        </div>
+      </div>
+    </section>
   </body>
 </html>
