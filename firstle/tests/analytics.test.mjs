@@ -28,7 +28,7 @@ function fixture() {
   const ownerHeaders = { 'oai-authenticated-user-id': 'owner-site-id', 'oai-authenticated-user-email': 'owner@example.test' };
   const request = (path, options) => worker.fetch(new Request(ORIGIN + path, options), env);
   const event = (data, headers = {}) => request('/api/analytics/event', { method: 'POST', headers: { origin: ORIGIN, 'cf-connecting-ip': '203.0.113.5', ...headers }, body: JSON.stringify(data) });
-  const begin = (extra = {}) => event({ op: 'start', sessionId: SESSION, token: SECRET, playerId: PLAYER, consent: 'firstle-analytics-1', ...extra });
+  const begin = (extra = {}) => event({ op: 'start', sessionId: SESSION, token: SECRET, playerId: PLAYER, version: 2, ...extra });
   const beat = (activeMs, extra = {}) => event({ op: 'heartbeat', sessionId: SESSION, token: SECRET, activeMs, ended: false, ...extra });
   return { sqlite, env, request, event, begin, beat, ownerHeaders, advance: ms => { now += ms; } };
 }
@@ -49,15 +49,19 @@ test('anonymous gameplay stays public; both stats entry points enforce owner ide
   f.sqlite.close();
 });
 
-test('consent and origin are required; IP comes from the trusted edge header', async () => {
+test('automatic collection validates its protocol and origin; IP comes from the trusted edge header', async () => {
   const f = fixture();
-  assert.equal((await f.begin({ consent: '' })).status, 400);
-  const payload = { op: 'start', sessionId: SESSION, token: SECRET, playerId: PLAYER, consent: 'firstle-analytics-1', ip: '1.1.1.1' };
+  const config = await (await f.request('/api/analytics/config')).json();
+  assert.equal(config.collection, 'automatic');
+  assert.equal(config.protocol, 2);
+  assert.equal((await f.begin({ version: 99 })).status, 400);
+  const payload = { op: 'start', sessionId: SESSION, token: SECRET, playerId: PLAYER, version: 2, ip: '1.1.1.1' };
   assert.equal((await f.event(payload, { origin: 'https://evil.example' })).status, 403);
   assert.equal((await f.event(payload, { 'x-forwarded-for': '8.8.8.8' })).status, 200);
   assert.equal(f.sqlite.prepare('SELECT ip FROM analytics_sessions').get().ip, '203.0.113.5');
   assert.equal(f.sqlite.prepare('SELECT token_hash FROM analytics_sessions').get().token_hash.length, 64);
   assert.notEqual(f.sqlite.prepare('SELECT token_hash FROM analytics_sessions').get().token_hash, SECRET);
+  assert.equal((await f.begin({ version: undefined, consent: 'firstle-analytics-1' })).status, 200, 'already-open old clients remain compatible');
   f.sqlite.close();
 });
 

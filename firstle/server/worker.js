@@ -3,7 +3,7 @@
 const DAY = 86_400_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const TOKEN = /^[0-9a-f]{64}$/;
-const POLICY = 'firstle-analytics-1';
+const LEGACY_POLICY = 'firstle-analytics-1';
 
 function reply(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: {
@@ -76,7 +76,7 @@ export function createWorker(assets = {}, clock = Date.now) {
       const mode = ['full', 'network', 'none'].includes(env.ANALYTICS_IP_MODE) ? env.ANALYTICS_IP_MODE : 'full';
       const enabled = env.ANALYTICS_ENABLED === 'true' && !!env.DB && !!env.STATS_OWNER_EMAIL;
       if (path === '/api/analytics/config' && request.method === 'GET') {
-        return reply({ enabled, ipMode: mode, retentionDays: 30, policy: POLICY });
+        return reply({ enabled, ipMode: mode, retentionDays: 30, protocol: 2, collection: 'automatic' });
       }
       if (path === '/api/analytics/event') {
         if (request.method !== 'POST') return reply({ error: 'Method not allowed' }, 405);
@@ -94,7 +94,9 @@ export function createWorker(assets = {}, clock = Date.now) {
         await env.DB.prepare('DELETE FROM analytics_sessions WHERE started_at < ?').bind(now - 30 * DAY).run();
         const tokenHash = await digest(data.token);
         if (data.op === 'start') {
-          if (data.consent !== POLICY || !UUID.test(data.playerId ?? '')) return reply({ error: 'Consent required' }, 400);
+          // Keep already-open older clients compatible. New clients describe the
+          // protocol version, without claiming that a consent dialog was shown.
+          if ((data.version !== 2 && data.consent !== LEGACY_POLICY) || !UUID.test(data.playerId ?? '')) return reply({ error: 'Invalid start event' }, 400);
           const previous = await env.DB.prepare('SELECT token_hash FROM analytics_sessions WHERE id = ?').bind(data.sessionId).first();
           if (previous) return previous.token_hash === tokenHash ? reply({ ok: true }) : reply({ error: 'Session conflict' }, 409);
           const ip = clientIP(request, mode);

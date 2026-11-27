@@ -1,6 +1,7 @@
-const POLICY = 'firstle-analytics-1';
+const PROTOCOL = 2;
 const DAY = 86_400_000;
 const URL_EVENT = '/api/analytics/event';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export function createPlayTracker({ playerId, send, uuid = () => crypto.randomUUID(),
   token = () => [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, '0')).join(''),
@@ -20,7 +21,7 @@ export function createPlayTracker({ playerId, send, uuid = () => crypto.randomUU
     s.pending = true;
     try {
       if (!s.ready) {
-        await send({ op: 'start', sessionId: s.sessionId, token: s.token, playerId, consent: POLICY }, s.keepalive);
+        await send({ op: 'start', sessionId: s.sessionId, token: s.token, playerId, version: PROTOCOL }, s.keepalive);
         s.ready = true;
       }
       settle(s);
@@ -56,80 +57,72 @@ export function initAnalytics({ onChange, debug = false }) {
   const link = document.querySelector('#privacy-button');
   const stub = { get blocked() { return false; }, sync() {}, start() {}, flush() {} };
   if (!panel || !link || debug || !globalThis.fetch || !globalThis.crypto?.randomUUID) return stub;
-  const accept = document.querySelector('#privacy-accept');
-  const reject = document.querySelector('#privacy-reject');
+  const close = document.querySelector('#privacy-close');
   const description = document.querySelector('#privacy-description');
   let config = null;
-  let choice = null;
+  let identity = null;
   let tracker = null;
-  let interval = null;
   let currentPhase = 'title';
-  let expired = false;
-  function read() { try { return JSON.parse(localStorage.getItem('firstle.analytics')); } catch { return null; } }
-  function show() { panel.hidden = false; document.querySelector('#viewport').inert = true; onChange(); reject.focus(); }
+  function readIdentity() {
+    const now = Date.now();
+    let saved;
+    try {
+      saved = JSON.parse(localStorage.getItem('firstle.analytics.player'));
+      // Preserve an existing browser number when migrating from the old UI.
+      if (!saved) saved = JSON.parse(localStorage.getItem('firstle.analytics'));
+    } catch { /* Blocked storage uses a temporary in-memory number. */ }
+    const valid = UUID.test(saved?.playerId ?? '') && Number.isFinite(saved?.expires) && saved.expires > now;
+    const result = valid ? { playerId: saved.playerId, expires: saved.expires } : { playerId: crypto.randomUUID(), expires: now + 30 * DAY };
+    try {
+      localStorage.setItem('firstle.analytics.player', JSON.stringify(result));
+      localStorage.removeItem('firstle.analytics');
+    } catch { /* In-memory tracking remains available without localStorage. */ }
+    return result;
+  }
+  function show() { panel.hidden = false; document.querySelector('#viewport').inert = true; onChange(); close.focus(); }
   function hide() {
     panel.hidden = true; document.querySelector('#viewport').inert = false; onChange();
     const action = document.querySelector('#again');
     (action.hidden ? document.querySelector('#game') : action).focus({ preventScroll: true });
   }
-  function remember(enabled) {
+  function ensureTracker() {
+    if (!config) return;
+    if (tracker && identity.expires > Date.now()) return;
     tracker?.end();
-    tracker = null;
-    if (interval) clearInterval(interval);
-    interval = null;
-    choice = { enabled, expires: Date.now() + 30 * DAY, policy: config.policy, ipMode: config.ipMode,
-      playerId: enabled ? crypto.randomUUID() : null };
-    try { localStorage.setItem('firstle.analytics', JSON.stringify(choice)); } catch { /* Per-tab choice still works. */ }
-    enable();
-    hide();
-  }
-  function enable() {
-    if (!choice?.enabled) return;
-    tracker = createPlayTracker({ playerId: choice.playerId, send: async (data, keepalive) => {
+    identity = readIdentity();
+    tracker = createPlayTracker({ playerId: identity.playerId, send: async (data, keepalive) => {
       const response = await fetch(URL_EVENT, { method: 'POST', credentials: 'omit', keepalive,
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
         ...(globalThis.AbortSignal?.timeout ? { signal: AbortSignal.timeout(8000) } : {}) });
       if (!response.ok) throw new Error('Statistics unavailable');
     } });
-    interval = setInterval(() => {
-      if (choice.expires < Date.now()) {
-        tracker.end(); tracker = null; clearInterval(interval); interval = null;
-        expired = true; choice = null;
-        if (currentPhase !== 'playing') show();
-      } else tracker.flush();
-    }, 15000);
   }
   link.addEventListener('click', show);
-  accept.addEventListener('click', () => remember(true));
-  reject.addEventListener('click', () => remember(false));
+  close.addEventListener('click', hide);
   panel.addEventListener('keydown', event => {
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (choice) hide(); else remember(false); }
-    if (event.key === 'Tab') {
-      if (event.shiftKey && document.activeElement === reject) { event.preventDefault(); accept.focus(); }
-      if (!event.shiftKey && document.activeElement === accept) { event.preventDefault(); reject.focus(); }
-    }
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); hide(); }
+    if (event.key === 'Tab') { event.preventDefault(); close.focus(); }
   });
   fetch('/api/analytics/config', { credentials: 'omit', cache: 'no-store',
     ...(globalThis.AbortSignal?.timeout ? { signal: AbortSignal.timeout(5000) } : {}) })
     .then(response => response.ok ? response.json() : null)
     .then(value => {
-      if (!value?.enabled || value.policy !== POLICY) return;
+      if (!value?.enabled || value.protocol !== PROTOCOL) return;
       config = value;
       const address = value.ipMode === 'none' ? '' : value.ipMode === 'network' ? ' einen gekürzten Netzbereich,' : ' die vollständige IP-Adresse,';
-      description.textContent = `Mit deiner Erlaubnis sieht der Spielbetreiber${address} eine zufällige Browser-Nummer, Spielstarts und aktive Spielzeit. Nur er hat Zugriff. Aufbewahrung: 30 Tage. Ohne Statistik kannst du genauso spielen. Wenn du ein Kind bist, frage bitte einen Erwachsenen. Du kannst deine Wahl hier jederzeit ändern.`;
-      link.hidden = false;
-      choice = read();
-      if (!choice || choice.expires <= Date.now() || choice.policy !== value.policy || choice.ipMode !== value.ipMode || (choice.enabled && typeof choice.playerId !== 'string')) { choice = null; show(); }
-      else { enable(); onChange(); }
+      description.textContent = `Dieses Spiel erfasst automatisch${address} eine zufällige Browser-Nummer, Spielstarts und aktive Spielzeit. Nur der Spielbetreiber kann die Statistik sehen. Aufbewahrung: 30 Tage. Pausen und Zeit in einem ausgeblendeten Tab zählen nicht als Spielzeit.`;
+      link.hidden = currentPhase === 'playing';
+      ensureTracker();
+      setInterval(() => tracker?.flush(), 15000);
+      onChange();
     }).catch(() => {});
   return {
     get blocked() { return !panel.hidden; },
-    start() { if (tracker) tracker.start(); },
+    start() { ensureTracker(); tracker?.start(); },
     sync(phase, active) {
       currentPhase = phase;
       link.hidden = !config || phase === 'playing';
-      if (expired && phase !== 'playing') { expired = false; show(); }
-      if (tracker && !tracker.active && phase === 'playing') tracker.start();
+      if (config && !tracker?.active && phase === 'playing') { ensureTracker(); tracker.start(); }
       tracker?.setPlaying(active && phase === 'playing');
       if (phase === 'win' || phase === 'gameover') tracker?.end();
     },
